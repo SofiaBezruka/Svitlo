@@ -65,23 +65,35 @@ def get_queues_keyboard(user_queues: dict):
     return markup
 
 
-def parse_schedule_json(raw_data) -> tuple[str, str, list[tuple[datetime, str, str]]]:
-    """Повертає (текст_без_часу_оновлення, повний_текст, список_(datetime_початку, час_початку, час_кінця))"""
-    if not raw_data:
-        return "", "Інформація відсутня", []
+def format_duration(start_str: str, end_str: str) -> str:
+    try:
+        t1 = datetime.strptime(start_str, "%H:%M")
+        t2 = datetime.strptime("00:00" if end_str == "24:00" else end_str, "%H:%M")
+        if t2 <= t1:
+            t2 += timedelta(days=1)
+        hours = (t2 - t1).total_seconds() / 3600.0
+        if hours.is_integer():
+            return f"{int(hours)} год"
+        return f"{hours:g} год"
+    except ValueError:
+        return ""
 
-    core_lines = []
-    updated_lines = []
+
+def parse_schedule_json(raw_data) -> tuple[dict[str, str], list[tuple[datetime, str, str]]]:
+    if not raw_data:
+        return {}, []
+
+    day_blocks = {}
     upcoming_slots = []
     items = raw_data if isinstance(raw_data, list) else [raw_data]
 
-    for block in items:
+    for idx, block in enumerate(items):
         if not isinstance(block, dict):
-            core_lines.append(str(block))
+            key = f"day_{idx}"
+            day_blocks[key] = str(block)
             continue
 
-        date_str = block.get("eventDate") or block.get("date") or ""
-        updated = block.get("scheduleApprovedSince") or block.get("updatedAt") or ""
+        date_str = block.get("eventDate") or block.get("date") or f"day_{idx}"
         queues_obj = block.get("queues") or {}
 
         intervals = []
@@ -94,42 +106,41 @@ def parse_schedule_json(raw_data) -> tuple[str, str, list[tuple[datetime, str, s
         elif isinstance(block.get("schedule"), list):
             intervals = block["schedule"]
 
+        header = f"📅 <b>{date_str}</b>" if not date_str.startswith("day_") else "📅 <b>Графік</b>"
+
         if intervals:
-            times = []
+            parsed_slots = []
             for slot in intervals:
                 if isinstance(slot, dict):
                     start = slot.get("from") or slot.get("start") or slot.get("begin") or ""
                     end = slot.get("to") or slot.get("end") or slot.get("finish") or ""
                     if start or end:
-                        times.append(f"🔴 <b>{start} — {end}</b>")
-                        if date_str and start:
+                        dur = format_duration(start, end)
+                        dur_part = f" <i>({dur})</i>" if dur else ""
+                        parsed_slots.append(f"🔌 <code>{start} – {end}</code>{dur_part}")
+                        if not date_str.startswith("day_") and start:
                             try:
                                 dt_start = datetime.strptime(f"{date_str} {start}", "%d.%m.%Y %H:%M").replace(tzinfo=KYIV_TZ)
                                 upcoming_slots.append((dt_start, start, end))
                             except ValueError:
                                 pass
                 else:
-                    times.append(f"🔴 {slot}")
-            header = f"📅 <b>{date_str}</b>" if date_str else "📅 <b>Графік:</b>"
-            core_lines.append(f"{header}\n" + "\n".join(times))
+                    parsed_slots.append(f"🔌 <code>{slot}</code>")
+
+            lines = []
+            for i, line in enumerate(parsed_slots):
+                prefix = "└" if i == len(parsed_slots) - 1 else "├"
+                lines.append(f"{prefix} {line}")
+            day_text = f"{header}\n" + "\n".join(lines)
         else:
-            clean_dump = json.dumps(block, ensure_ascii=False)
-            if len(clean_dump) > 15:
-                header = f"📅 <b>{date_str}</b>: " if date_str else ""
-                core_lines.append(f"{header}{clean_dump}")
+            day_text = f"{header}\n└ 🟢 <b>Без вимкнень</b>"
 
-        if updated:
-            updated_lines.append(f"<i>Оновлено: {updated}</i>")
+        day_blocks[date_str] = day_text
 
-    core_text = "\n\n".join(core_lines) if core_lines else "Відключень не заплановано"
-    full_text = core_text
-    if updated_lines:
-        full_text += "\n\n" + "\n".join(dict.fromkeys(updated_lines))
-
-    return core_text, full_text, upcoming_slots
+    return day_blocks, upcoming_slots
 
 
-def fetch_queue_schedule(queue: str) -> tuple[str, str, list[tuple[datetime, str, str]]]:
+def fetch_queue_schedule(queue: str):
     resp = requests.get(API_URL, params={"queue": queue}, headers=HEADERS, timeout=15)
     resp.raise_for_status()
     return parse_schedule_json(resp.json())
@@ -146,8 +157,8 @@ def cmd_start(message):
     bot.send_message(
         message.chat.id,
         "⚡️ <b>Моніторинг світла Прикарпаттяобленерго</b>\n\n"
-        "Натисни на потрібні черги нижче — бот сповіщатиме про зміни графіка, а також нагадуватиме <b>за 15 та за 5 хвилин</b> до відключення.\n\n"
-        "💡 <b>Щоб підписати адресу</b> (можна по одній або списком з нового рядка), напиши:\n"
+        "Обери потрібні черги нижче — бот сповіщатиме про зміни графіка та нагадуватиме <b>за 15 та за 5 хвилин</b> до вимкнення.\n\n"
+        "💡 <b>Щоб підписати адресу</b>, надішли повідомлення у форматі:\n"
         "<code>2.2 Дім</code>\n"
         "<code>4.2 Робота</code>",
         parse_mode="HTML",
@@ -167,7 +178,7 @@ def handle_label_text(message):
         if len(parts) == 2 and parts[0] in ALL_QUEUES:
             queue, label = parts[0], parts[1]
             user_queues[queue] = label
-            saved.append(f"✅ Чергу <b>{queue}</b> збережено як <b>«{label}»</b>.")
+            saved.append(f"✅ Чергу <b>{queue}</b> збережено як <b>«{label}»</b>")
 
     if saved:
         save_data(data)
@@ -206,15 +217,19 @@ def handle_callbacks(call):
             bot.send_message(call.message.chat.id, "Спочатку вибери хоча б одну чергу кнопками вище ☝️")
             return
 
-        reply = ["📊 <b>Актуальний графік по твоїх чергах:</b>\n"]
+        reply = []
         for q, label in user_queues.items():
             try:
-                _, full_info, _ = fetch_queue_schedule(q)
-                reply.append(f"🔹 <b>Черга {q} ({label})</b>\n{full_info}\n")
+                day_blocks, _ = fetch_queue_schedule(q)
+                if day_blocks:
+                    all_days_text = "\n\n".join(day_blocks.values())
+                else:
+                    all_days_text = "└ 🟢 <b>Без вимкнень</b>"
+                reply.append(f"⚡️ <b>Черга {q} ({label})</b>\n\n{all_days_text}")
             except Exception as e:
-                reply.append(f"⚠️ <b>Черга {q} ({label}):</b> помилка ({e})\n")
+                reply.append(f"⚠️ <b>Черга {q} ({label}):</b> помилка ({e})")
 
-        bot.send_message(call.message.chat.id, "\n".join(reply), parse_mode="HTML")
+        bot.send_message(call.message.chat.id, "\n\n──────────────\n\n".join(reply), parse_mode="HTML")
 
 
 def background_monitor():
@@ -226,7 +241,6 @@ def background_monitor():
             sent_alerts = data.get("sent_alerts", {})
             now = datetime.now(KYIV_TZ)
 
-            # Очищення старих записів про нагадування (старіших за 2 дні)
             cutoff_ts = (now - timedelta(days=2)).timestamp()
             sent_alerts = {k: v for k, v in sent_alerts.items() if v > cutoff_ts}
             data["sent_alerts"] = sent_alerts
@@ -237,28 +251,38 @@ def background_monitor():
 
             for q in active_queues:
                 try:
-                    core_text, full_text, upcoming_slots = fetch_queue_schedule(q)
-                    old_core = last_schedules.get(q)
+                    day_blocks, upcoming_slots = fetch_queue_schedule(q)
+                    old_days = last_schedules.get(q)
+                    if not isinstance(old_days, dict):
+                        old_days = {}
 
-                    # 1. Перевірка зміни самого графіка
-                    if core_text and core_text != old_core:
-                        last_schedules[q] = core_text
+                    changed_texts = []
+                    new_days_state = {}
+
+                    for date_key, day_text in day_blocks.items():
+                        new_days_state[date_key] = day_text
+                        if old_days.get(date_key) != day_text:
+                            changed_texts.append(day_text)
+
+                    if changed_texts:
+                        last_schedules[q] = new_days_state
                         data["last_schedules"] = last_schedules
                         save_data(data)
 
+                        changed_payload = "\n\n".join(changed_texts)
                         for uid, u_queues in users.items():
                             if q in u_queues:
                                 label = u_queues[q]
-                                msg = (
-                                    f"🚨 <b>Оновився графік для черги {q} ({label})!</b>\n\n"
-                                    f"{full_text}"
-                                )
+                                msg = f"⚡️ <b>Черга {q} ({label})</b>\n\n{changed_payload}"
                                 try:
                                     bot.send_message(uid, msg, parse_mode="HTML")
                                 except Exception as send_err:
                                     print(f"Помилка відправки {uid}: {send_err}")
+                    elif new_days_state != old_days:
+                        last_schedules[q] = new_days_state
+                        data["last_schedules"] = last_schedules
+                        save_data(data)
 
-                    # 2. Перевірка нагадувань за 15 та за 5 хвилин до відключення
                     for dt_start, start_str, end_str in upcoming_slots:
                         mins_left = (dt_start - now).total_seconds() / 60.0
 
@@ -274,9 +298,9 @@ def background_monitor():
                                         if q in u_queues:
                                             label = u_queues[q]
                                             warn_msg = (
-                                                f"⏳ <b>Через {target_min} хв відключення світла!</b>\n"
+                                                f"⏳ <b>Через {target_min} хв вимкнення світла</b>\n"
                                                 f"🔹 Черга <b>{q} ({label})</b>\n"
-                                                f"🔴 Період: <b>{start_str} — {end_str}</b>"
+                                                f"🔌 <code>{start_str} – {end_str}</code> <i>(увімкнуть о {end_str})</i>"
                                             )
                                             try:
                                                 bot.send_message(uid, warn_msg, parse_mode="HTML")
@@ -297,4 +321,4 @@ if __name__ == "__main__":
     threading.Thread(target=background_monitor, daemon=True).start()
     threading.Thread(target=lambda: bot.infinity_polling(timeout=20, long_polling_timeout=20), daemon=True).start()
     port = int(os.environ.get("PORT", 10000))
-    app.run(host="0.0.0.0", portter
+    app.run(host="0.0.0.0", port=port)
