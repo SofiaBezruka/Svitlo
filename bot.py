@@ -297,4 +297,4 @@ if __name__ == "__main__":
     threading.Thread(target=background_monitor, daemon=True).start()
     threading.Thread(target=lambda: bot.infinity_polling(timeout=20, long_polling_timeout=20), daemon=True).start()
     port = int(os.environ.get("PORT", 10000))
-    app.run(host="0.0.0.0", port=port)
+    app.run(host="0.0.0.0", portter
