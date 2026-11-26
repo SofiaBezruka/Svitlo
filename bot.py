@@ -11,7 +11,7 @@ from flask import Flask
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 API_URL = "https://be-svitlo.oe.if.ua/schedule-by-queue"
-CHECK_INTERVAL = 45
+CHECK_INTERVAL = 10
 DATA_FILE = "bot_data.json"
 KYIV_TZ = ZoneInfo("Europe/Kyiv")
 
