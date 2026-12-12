@@ -1,0 +1,4 @@
+.DS_Store
+bot_data.json
+bot_data.json.tmp
+__pycache__/
