@@ -2,47 +2,33 @@ import os
 import json
 import requests
 
-BOT_TOKEN = os.environ["BOT_TOKEN"]
-CHAT_ID = os.environ["CHAT_ID"]
-QUEUE = "2.2"
-STATE_FILE = "last_schedule.txt"
+ALL_QUEUES = ["1.1", "1.2", "2.1", "2.2", "3.1", "3.2", "4.1", "4.2", "5.1", "5.2", "6.1", "6.2"]
+CACHE_FILE = "schedule_cache.json"
 
-def get_schedule():
-    url = f"https://be-svitlo.oe.if.ua/schedule-by-queue?queue={QUEUE}"
+def fetch_all():
+    result = {}
+    if os.path.exists(CACHE_FILE):
+        try:
+            with open(CACHE_FILE, "r", encoding="utf-8") as f:
+                result = json.load(f)
+        except Exception:
+            result = {}
+
     headers = {"User-Agent": "Mozilla/5.0"}
-    resp = requests.get(url, headers=headers, timeout=20)
-    resp.raise_for_status()
-    return resp.json()
-
-def format_message(data):
-    lines = [f"⚡ <b>Графік Прикарпаттяобленерго (Черга {QUEUE})</b>\n"]
-    if isinstance(data, list):
-        for day in data:
-            date_str = day.get("eventDate", "")
-            queues = day.get("queues", {}).get(QUEUE, [])
-            lines.append(f"📅 <b>{date_str}</b>")
-            if not queues:
-                lines.append("• Відключень не заплановано")
-            else:
-                for slot in queues:
-                    lines.append(f"• {slot.get('from')} – {slot.get('to')}")
-            lines.append("")
-    else:
-        lines.append(json.dumps(data, ensure_ascii=False)[:3500])
-    return "\n".join(lines).strip()
-
-def send_telegram(text):
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    requests.post(url, json={"chat_id": CHAT_ID, "text": text, "parse_mode": "HTML"}, timeout=15)
+    for q in ALL_QUEUES:
+        try:
+            url = f"https://be-svitlo.oe.if.ua/schedule-by-queue?queue={q}"
+            resp = requests.get(url, headers=headers, timeout=15)
+            if resp.status_code == 200:
+                result[q] = resp.json()
+        except Exception:
+            pass
+    return result
 
 def main():
-    data = get_schedule()
-    text = format_message(data)
-    old_text = open(STATE_FILE, encoding="utf-8").read() if os.path.exists(STATE_FILE) else ""
-    if text != old_text:
-        send_telegram(text)
-        with open(STATE_FILE, "w", encoding="utf-8") as f:
-            f.write(text)
+    data = fetch_all()
+    with open(CACHE_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
 
 if __name__ == "__main__":
     main()
